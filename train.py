@@ -1,9 +1,10 @@
+import math
 import torch
 from transformers import get_linear_schedule_with_warmup
 
 from eval import augment_data, calculate_loss, eval
 from utils import get_last_token
-from interventions import intervention_config, PooledLowRankRotatedSpaceIntervention
+from interventions import intervention_config, run_intervention, PooledLowRankRotatedSpaceIntervention
 import pyvene as pv
 from data import Batch
 
@@ -16,7 +17,8 @@ def train_das(
     # setup
     data, activations, eval_activations, stats = [], [], [], {}
     total_steps = len(trainset) * epochs
-    warm_up_steps = 0.1 * total_steps
+    total_updates = math.ceil(total_steps / grad_steps)
+    warm_up_updates = 0.1 * total_updates
 
     # optimizer
     optimizer_params = []
@@ -33,8 +35,8 @@ def train_das(
     # scheduler
     scheduler = get_linear_schedule_with_warmup(
         optimizer,
-        num_warmup_steps=warm_up_steps,
-        num_training_steps=total_steps,
+        num_warmup_steps=warm_up_updates,
+        num_training_steps=total_updates,
     )
 
     # temperature for boundless
@@ -55,18 +57,10 @@ def train_das(
     for step, batch in enumerate(iterator):
 
         # inference
-        pos_interv = [[x[pos_i] for x in y] for y in batch.compute_pos(strategy)]
-        base_outputs, counterfactual_outputs = intervenable(
-            base=batch.base,
-            sources=[None, batch.src],
-            unit_locations={"sources->base": ([None, pos_interv[1]], pos_interv)},
-        )
+        _, counterfactual_outputs, base_activations = run_intervention(intervenable, batch, pos_i, strategy)
 
         # store activations/labels for training non-causal methods
-        for batch_i in range(len(batch.pairs)):
-            for unit_i in range(base_outputs[-1][batch_i].shape[0]):
-                activation = base_outputs[-1][batch_i][unit_i].detach().cpu()
-                activations.append((activation, batch.base_types[batch_i]))
+        activations.extend(base_activations)
 
         # get last token logits
         logits = get_last_token(counterfactual_outputs.logits, batch.base['attention_mask'])
@@ -75,8 +69,8 @@ def train_das(
         loss = calculate_loss(logits, batch.src_labels)
         total_loss += loss
 
-        # gradient accumulation
-        if total_step % grad_steps == 0:
+        # gradient accumulation (the last update may be on fewer batches)
+        if (total_step + 1) % grad_steps == 0 or total_step == total_steps - 1:
 
             # print stats
             stats["lr"] = scheduler.optimizer.param_groups[0]['lr']
@@ -86,13 +80,12 @@ def train_das(
                     stats["bound"] = v[0].intervention_boundaries.sum() * v[0].embed_dim
 
             # backward
-            if not (grad_steps > 1 and total_step == 0):
-                total_loss.backward()
-                total_loss = torch.tensor(0.0).to(intervenable.get_device())
-                optimizer.step()
-                scheduler.step()
-                intervenable.set_zero_grad()
-                intervenable.set_temperature(temperature_schedule[total_step])
+            total_loss.backward()
+            total_loss = torch.tensor(0.0).to(intervenable.get_device())
+            optimizer.step()
+            scheduler.step()
+            intervenable.set_zero_grad()
+            intervenable.set_temperature(temperature_schedule[total_step])
 
         # eval
         if (step % eval_steps == 0 or step == total_steps - 1) and step != 0:

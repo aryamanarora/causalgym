@@ -71,7 +71,7 @@ def experiment(
 
     # make dataset, ensuring examples in trainset are not in evalset
     data_source = Dataset.load_from(dataset)
-    trainset = data_source.sample_batches(tokenizer, batch_size, steps, device, seed=42, manipulate=manipulate)
+    trainset = data_source.sample_batches(tokenizer, batch_size, steps, device, seed=42, manipulate=manipulate, split="train")
     print(trainset[0])
     discard = set()
     for batch in trainset:
@@ -80,7 +80,7 @@ def experiment(
     
     # evalset
     eval_seed = 420 if hparam_non_das else 1
-    evalset = data_source.sample_batches(tokenizer, batch_size, 25, device, seed=eval_seed, discard=discard, manipulate=manipulate)
+    evalset = data_source.sample_batches(tokenizer, batch_size, 25, device, seed=eval_seed, discard=discard, manipulate=manipulate, split="eval")
     
     # methods
     if hparam_non_das:
@@ -92,7 +92,9 @@ def experiment(
     
     # entering train loops
     for pos_i in range(data_source.first_var_pos, data_source.length):
-        if trainset[0].compute_pos(strategy)[0][0][pos_i][0] == -1:
+        # can't intervene on a region if it is empty in some examples
+        if any(pos[pos_i][0] == -1 for batch in trainset + evalset for pos in batch.compute_pos(strategy)[0]):
+            print(f"skipping position {pos_i} ({data_source.span_names[pos_i]}), it is empty in some examples")
             continue
 
         # per-layer training loop

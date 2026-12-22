@@ -513,6 +513,9 @@
                 "pseudo-cleft": ["did"],
                 "normal": ["ate", "planted", "repaired", "sold", "wiped", "watched", "trimmed", "bought", "cooked", "walked down", "fed", "bought", "concocted", "sponsored", "wrote", "fed", "loved", "battled", "wrote", "installed", "painted", "wrote", "traveled towards", "repaired", "sent", "wrote", "spread", "rebuked", "caught", "collected", "taught", "bought", "called", "bought", "won", "contracted", "created", "wrote", "broke", "accused"]
             }
+        },
+        "held_out": {
+            "subj": ["old woman", "young woman", "people", "army", "men"]
         }
     },
     "cleft_mod": {
