@@ -82,6 +82,15 @@ You can also specify a subset of methods:
 python plot.py --file logs/das/ --plot pos_t --metric odds --methods das vanilla probe
 ```
 
+### Tests
+
+The tests use a tiny randomly initialised model, so they are quick to run and don't download anything:
+
+```bash
+pip install pytest
+pytest
+```
+
 
 ## Citation
 
