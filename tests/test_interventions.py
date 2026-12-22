@@ -5,7 +5,7 @@ import torch
 
 from data import Dataset
 from eval import eval
-from interventions import intervention_config
+from interventions import PooledLowRankRotatedSpaceIntervention, intervention_config
 from train import train_das
 from utils import get_last_token
 
@@ -72,3 +72,44 @@ def test_each_sentence_uses_its_own_positions(task, model, tokenizer):
             assert [label for _, label in activations] == batch.base_types
 
     assert num_misaligned > 0, "this task can't tell whether positions are swapped"
+
+
+@pytest.mark.parametrize("task", ["agr_sv_num_subj-relc", "cleft", "garden_mvrr", "gss_subord"])
+def test_pooling_ignores_padding(task, model, tokenizer):
+    """With all tokens of a region, the result for a pair doesn't depend on the lengths of other regions."""
+    dataset = Dataset.load_from(f"syntaxgym/{task}")
+    batches = dataset.sample_batches(tokenizer, 4, 4, seed=42)
+    das = make_intervenable(model, PooledLowRankRotatedSpaceIntervention)
+    direction = [v[0] for v in das.interventions.values()][1].rotate_layer.weight.detach()
+    num_padded = 0
+
+    for pos_i in range(dataset.first_var_pos, dataset.length):
+        for batch in batches:
+            # only the tokens in each region, without any padding
+            src_pos, base_pos = [[x[pos_i] for x in y] for y in (batch.alignment_src, batch.alignment_base)]
+            if [] in src_pos + base_pos:
+                continue
+            num_padded += len({len(x) for x in src_pos + base_pos}) > 1
+            data, _, activations = eval(das, [batch], LAYER, pos_i, "all")
+            _, _, train_activations, _, _ = train_das(das, [batch], [batch], LAYER, pos_i, "all", 1, 1, 5e-3)
+
+            # patch each pair by hand
+            base_hidden = []
+            for i in range(4):
+                src, base = [{k: v[[i]] for k, v in x.items()} for x in (batch.src, batch.base)]
+                pooled = (run_block(model, src)[0][0, src_pos[i]] @ direction).mean(dim=0)
+                base_hidden.extend(run_block(model, base)[0][0, base_pos[i]])
+
+                def patch(hidden):
+                    hidden[0, base_pos[i]] += (pooled - hidden[0, base_pos[i]] @ direction) @ direction.T
+
+                _, expected = run_block(model, base, patch)
+                assert data[i]["p_src"] == pytest.approx(expected[0, batch.src_labels[i]].item(), abs=1e-5)
+                assert data[i]["p_base"] == pytest.approx(expected[0, batch.base_labels[i]].item(), abs=1e-5)
+
+            torch.testing.assert_close(torch.stack([x for x, _ in activations]), torch.stack(base_hidden))
+            torch.testing.assert_close(torch.stack([x for x, _ in train_activations]), torch.stack(base_hidden))
+            labels = [label for x, label in zip(base_pos, batch.base_types) for _ in x]
+            assert [label for _, label in activations] == labels
+
+    assert num_padded > 0, "this task has no regions with different numbers of tokens"

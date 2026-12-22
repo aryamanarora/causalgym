@@ -119,8 +119,7 @@ class Batch:
         elif self.pos_strategy == "last":
             return span1[-1:], span2[-1:]
         elif self.pos_strategy == "all":
-            max_len = max(len(span1), len(span2))
-            return span1 + [span1[-1]] * (max_len - len(span1)), span2 + [span2[-1]] * (max_len - len(span2))
+            return span1, span2
     
 
     def compute_pos(self, strategy: str) -> torch.LongTensor:
@@ -146,9 +145,17 @@ class Batch:
             rets_base.append(ret_base)
             rets_src.append(ret_src)
         
-        # shape: [2, batch_size, length, 1]
+        # shape: [2, batch_size, length, max tokens in span]
         # dim 0 -> src, base (the intervention code wants src first)
         ret = [rets_src, rets_base]
+
+        # pad to the longest span in the batch by repeating the last token
+        for span_i in range(len(rets_src[0])):
+            spans = [x[span_i] for rets in ret for x in rets]
+            max_len = max(len(span) for span in spans)
+            for rets in ret:
+                for x in rets:
+                    x[span_i] = x[span_i] + [x[span_i][-1]] * (max_len - len(x[span_i]))
         self.cached_pos[strategy] = ret
         return ret
 
