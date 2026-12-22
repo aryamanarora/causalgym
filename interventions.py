@@ -61,3 +61,28 @@ def intervention_config(intervention_site, intervention_type, layer, num_dims):
         }
     ])
     return intervenable_config
+
+
+def run_intervention(intervenable, batch, pos_i, strategy, **kwargs):
+    """
+    Intervene on region pos_i of each base sentence using the same region of its source sentence.
+
+    Returns the original outputs, the intervened outputs, and the activations of the region in the
+    base sentences paired with the type of each sentence (for training non-causal methods).
+    """
+    src_pos, base_pos = [[x[pos_i] for x in y] for y in batch.compute_pos(strategy)]
+    base_outputs, counterfactual_outputs = intervenable(
+        base=batch.base,
+        sources=[None, batch.src],
+        # (positions to read in the source sentence, positions to act on in the base sentence), each
+        # with one entry per intervention in intervention_config: first collect, then interchange
+        unit_locations={"sources->base": ([None, src_pos], [base_pos, base_pos])},
+        **kwargs
+    )
+
+    activations = []
+    for batch_i in range(len(batch.pairs)):
+        for unit_i in range(base_outputs[-1][batch_i].shape[0]):
+            activation = base_outputs[-1][batch_i][unit_i].detach().cpu()
+            activations.append((activation, batch.base_types[batch_i]))
+    return base_outputs[0], counterfactual_outputs, activations

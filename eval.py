@@ -1,6 +1,7 @@
 import torch
 from torch.nn import CrossEntropyLoss
 from utils import get_last_token
+from interventions import run_intervention
 import pyvene as pv
 from data import Batch
 
@@ -24,24 +25,16 @@ def eval(intervenable: pv.IntervenableModel, evalset: list[Batch],
     for batch in evalset:
 
         # inference
-        pos_interv = [[x[pos_i] for x in y] for y in batch.compute_pos(strategy)]
-        base_outputs, counterfactual_outputs = intervenable(
-            batch.base,
-            [None, batch.src],
-            {"sources->base": ([None, pos_interv[1]], pos_interv)},
-            output_original_output=True
-        )
+        base_outputs, counterfactual_outputs, base_activations = run_intervention(
+            intervenable, batch, pos_i, strategy, output_original_output=True)
 
         # store activations/labels for training non-causal methods
-        for batch_i in range(len(batch.pairs)):
-            for unit_i in range(base_outputs[-1][batch_i].shape[0]):
-                activation = base_outputs[-1][batch_i][unit_i].detach().cpu()
-                activations.append((activation, batch.base_types[batch_i]))
+        activations.extend(base_activations)
 
         # get last token probs
         logits = get_last_token(counterfactual_outputs.logits, batch.base['attention_mask'])
         probs = logits.log_softmax(dim=-1)
-        base_logits = get_last_token(base_outputs[0].logits, batch.base['attention_mask'])
+        base_logits = get_last_token(base_outputs.logits, batch.base['attention_mask'])
         base_probs = base_logits.log_softmax(dim=-1)
         loss = calculate_loss(logits, batch.src_labels)
 

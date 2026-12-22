@@ -3,7 +3,7 @@ from transformers import get_linear_schedule_with_warmup
 
 from eval import augment_data, calculate_loss, eval
 from utils import get_last_token
-from interventions import intervention_config, PooledLowRankRotatedSpaceIntervention
+from interventions import intervention_config, run_intervention, PooledLowRankRotatedSpaceIntervention
 import pyvene as pv
 from data import Batch
 
@@ -55,18 +55,10 @@ def train_das(
     for step, batch in enumerate(iterator):
 
         # inference
-        pos_interv = [[x[pos_i] for x in y] for y in batch.compute_pos(strategy)]
-        base_outputs, counterfactual_outputs = intervenable(
-            base=batch.base,
-            sources=[None, batch.src],
-            unit_locations={"sources->base": ([None, pos_interv[1]], pos_interv)},
-        )
+        _, counterfactual_outputs, base_activations = run_intervention(intervenable, batch, pos_i, strategy)
 
         # store activations/labels for training non-causal methods
-        for batch_i in range(len(batch.pairs)):
-            for unit_i in range(base_outputs[-1][batch_i].shape[0]):
-                activation = base_outputs[-1][batch_i][unit_i].detach().cpu()
-                activations.append((activation, batch.base_types[batch_i]))
+        activations.extend(base_activations)
 
         # get last token logits
         logits = get_last_token(counterfactual_outputs.logits, batch.base['attention_mask'])
