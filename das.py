@@ -92,7 +92,9 @@ def experiment(
     
     # entering train loops
     for pos_i in range(data_source.first_var_pos, data_source.length):
-        if trainset[0].compute_pos(strategy)[0][0][pos_i][0] == -1:
+        # can't intervene on a region if it is empty in some examples
+        if any(pos[pos_i][0] == -1 for batch in trainset + evalset for pos in batch.compute_pos(strategy)[0]):
+            print(f"skipping position {pos_i} ({data_source.span_names[pos_i]}), it is empty in some examples")
             continue
 
         # per-layer training loop
