@@ -41,29 +41,40 @@ class Pair:
 
     def tokenize(self, tokenizer: AutoTokenizer, device: str="cpu") -> Tokenized:
         """Tokenize the pair and produce alignments."""
-        alignment_base, alignment_src = [], []
-        pos_base, pos_src = 0, 0
-        for span_i in range(len(self.base)):
+        base_tok, alignment_base = self._tokenize_spans(self.base, tokenizer)
+        src_tok, alignment_src = self._tokenize_spans(self.src, tokenizer)
+        return Tokenized(base=base_tok.to(device), src=src_tok.to(device), alignment_base=alignment_base, alignment_src=alignment_src)
 
-            # get span lengths in tokens
-            tok_base = tokenizer.tokenize(self.base[span_i])
-            tok_src = tokenizer.tokenize(self.src[span_i])
-            alignment = [
-                list(range(pos_base, pos_base + len(tok_base))),
-                list(range(pos_src, pos_src + len(tok_src)))
-            ]
-            
-            # update positions
-            alignment_base.append(alignment[0])
-            alignment_src.append(alignment[1])
-            pos_base += len(tok_base)
-            pos_src += len(tok_src)
 
-        # tokenize full pair and return
-        base_tok = tokenizer(''.join(self.base), return_tensors="pt", padding=True).to(device)
-        src_tok = tokenizer(''.join(self.src), return_tensors="pt", padding=True).to(device)
-        return Tokenized(base=base_tok, src=src_tok, alignment_base=alignment_base, alignment_src=alignment_src)
-    
+    @staticmethod
+    def _tokenize_spans(spans: list[str], tokenizer: AutoTokenizer) -> tuple[dict, list[list[int]]]:
+        """
+        Tokenize a sentence and find which of its tokens make up each span.
+
+        This can't be done by tokenizing each span on its own, since that may not give the same tokens
+        as the full sentence (e.g. if a span ends in a space, or if the tokenizer adds a BOS token).
+        """
+        text = ''.join(spans)
+        tok = tokenizer(text, return_tensors="pt", padding=True, return_offsets_mapping=True)
+
+        # get the characters in each token, ignoring any spaces around a word since those may be from
+        # another span (offsets of a token that is only spaces may be empty, so use its last space)
+        token_chars = []
+        for start, end in tok.pop("offset_mapping")[0].tolist():
+            word = text[start:end].strip()
+            start = text.index(word, start) if word else end - 1
+            token_chars.append((start, start + max(len(word), 1)))
+
+        # a token that crosses a span boundary is part of both spans
+        alignment, span_end = [], 0
+        for span in spans:
+            span_start, span_end = span_end, span_end + len(span)
+            alignment.append([
+                i for i, (start, end) in enumerate(token_chars)
+                if max(start, span_start) < min(end, span_end)
+            ])
+        return tok, alignment
+
 
     def swap(self) -> "Pair":
         """Swap the base and src sentences."""
