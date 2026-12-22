@@ -1,3 +1,4 @@
+import math
 import torch
 from transformers import get_linear_schedule_with_warmup
 
@@ -16,7 +17,8 @@ def train_das(
     # setup
     data, activations, eval_activations, stats = [], [], [], {}
     total_steps = len(trainset) * epochs
-    warm_up_steps = 0.1 * total_steps
+    total_updates = math.ceil(total_steps / grad_steps)
+    warm_up_updates = 0.1 * total_updates
 
     # optimizer
     optimizer_params = []
@@ -33,8 +35,8 @@ def train_das(
     # scheduler
     scheduler = get_linear_schedule_with_warmup(
         optimizer,
-        num_warmup_steps=warm_up_steps,
-        num_training_steps=total_steps,
+        num_warmup_steps=warm_up_updates,
+        num_training_steps=total_updates,
     )
 
     # temperature for boundless
@@ -67,8 +69,8 @@ def train_das(
         loss = calculate_loss(logits, batch.src_labels)
         total_loss += loss
 
-        # gradient accumulation
-        if total_step % grad_steps == 0:
+        # gradient accumulation (the last update may be on fewer batches)
+        if (total_step + 1) % grad_steps == 0 or total_step == total_steps - 1:
 
             # print stats
             stats["lr"] = scheduler.optimizer.param_groups[0]['lr']
@@ -78,13 +80,12 @@ def train_das(
                     stats["bound"] = v[0].intervention_boundaries.sum() * v[0].embed_dim
 
             # backward
-            if not (grad_steps > 1 and total_step == 0):
-                total_loss.backward()
-                total_loss = torch.tensor(0.0).to(intervenable.get_device())
-                optimizer.step()
-                scheduler.step()
-                intervenable.set_zero_grad()
-                intervenable.set_temperature(temperature_schedule[total_step])
+            total_loss.backward()
+            total_loss = torch.tensor(0.0).to(intervenable.get_device())
+            optimizer.step()
+            scheduler.step()
+            intervenable.set_zero_grad()
+            intervenable.set_temperature(temperature_schedule[total_step])
 
         # eval
         if (step % eval_steps == 0 or step == total_steps - 1) and step != 0:
