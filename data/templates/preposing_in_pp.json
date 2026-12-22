@@ -28,6 +28,9 @@
 			]
             },
             "verb": ["seemed", "seems"]
+        },
+        "held_out": {
+            "subj": ["the reporter", "the woman", "the man", "the accountant"]
         }
     },
     "preposing_in_pp_embed_1": {

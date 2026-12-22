@@ -7,6 +7,8 @@ import torch
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers, processors, trainers
 from transformers import GPTNeoXConfig, GPTNeoXForCausalLM, PreTrainedTokenizerFast
 
+from data import list_datasets
+
 TEMPLATES = Path(__file__).parent.parent / "data" / "templates"
 
 
@@ -19,6 +21,12 @@ def templates_dir(tmp_path, monkeypatch):
         (templates / file.name).symlink_to(file)
     monkeypatch.chdir(tmp_path)
     return templates
+
+
+@pytest.fixture
+def tasks(templates_dir):
+    """The names of all tasks (the other template files are in an older format)."""
+    return [x for x in list_datasets() if x.startswith(("syntaxgym/", "preposing_in_pp/"))]
 
 
 @pytest.fixture(scope="session")
@@ -40,7 +48,8 @@ def tokenizer():
         trainers.BpeTrainer(vocab_size=700, special_tokens=["<|endoftext|>"], show_progress=False,
                             initial_alphabet=pre_tokenizers.ByteLevel.alphabet()))
     return PreTrainedTokenizerFast(
-        tokenizer_object=tok, bos_token="<|endoftext|>", eos_token="<|endoftext|>", pad_token="<|endoftext|>")
+        tokenizer_object=tok, bos_token="<|endoftext|>", eos_token="<|endoftext|>", pad_token="<|endoftext|>",
+        model_input_names=["input_ids", "attention_mask"])
 
 
 @pytest.fixture(scope="session")

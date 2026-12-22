@@ -3,11 +3,7 @@ import pytest
 from tokenizers import Tokenizer, processors
 from transformers import PreTrainedTokenizerFast
 
-from data import Dataset, Pair, list_datasets
-
-
-def load_tasks():
-    return {task: Dataset.load_from(task) for task in list_datasets() if task.startswith(("syntaxgym/", "preposing_in_pp/"))}
+from data import Dataset, Pair
 
 
 @pytest.fixture
@@ -30,9 +26,10 @@ def aligned_text(spans, tokenizer):
 
 
 @pytest.mark.parametrize("name", ["tokenizer", "bos_tokenizer"])
-def test_spans_align_with_their_tokens(name, request):
+def test_spans_align_with_their_tokens(name, tasks, request):
     tokenizer = request.getfixturevalue(name)
-    for dataset in load_tasks().values():
+    for task in tasks:
+        dataset = Dataset.load_from(task)
         for _ in range(20):
             pair = dataset.sample_pair()
             assert aligned_text(pair.base, tokenizer) == pair.base
@@ -54,3 +51,22 @@ def test_spans_align_when_tokenized_differently_on_their_own(name, request):
     # a token that crosses a span boundary is in both spans
     assert len(tokenizer.tokenize(" that")) == 1
     assert aligned_text(["I know", " th", "at", " the man"], tokenizer) == ["I know", " that", " that", " the man"]
+
+
+def sentences(batches):
+    return {''.join(x) for batch in batches for pair in batch.pairs for x in (pair.base, pair.src)}
+
+
+def test_doable_pairs_are_not_in_discard(tokenizer, model):
+    dataset = Dataset.load_from("syntaxgym/cleft")
+    trainset = dataset.sample_batches(tokenizer, 4, 100, split="train")
+    evalset = dataset.sample_batches(tokenizer, 4, 10, model=model, discard=sentences(trainset), split="eval")
+    assert not sentences(trainset) & sentences(evalset)
+
+
+def test_sampling_fails_if_all_sentences_are_in_discard(tokenizer):
+    # without held out values, trainset has all 25 of the pseudo-cleft sentences
+    dataset = Dataset.load_from("syntaxgym/cleft")
+    trainset = dataset.sample_batches(tokenizer, 4, 100)
+    with pytest.raises(ValueError, match="held_out"):
+        dataset.sample_batches(tokenizer, 4, 1, discard=sentences(trainset))

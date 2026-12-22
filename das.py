@@ -71,7 +71,7 @@ def experiment(
 
     # make dataset, ensuring examples in trainset are not in evalset
     data_source = Dataset.load_from(dataset)
-    trainset = data_source.sample_batches(tokenizer, batch_size, steps, device, seed=42, manipulate=manipulate)
+    trainset = data_source.sample_batches(tokenizer, batch_size, steps, device, seed=42, manipulate=manipulate, split="train")
     print(trainset[0])
     discard = set()
     for batch in trainset:
@@ -80,7 +80,7 @@ def experiment(
     
     # evalset
     eval_seed = 420 if hparam_non_das else 1
-    evalset = data_source.sample_batches(tokenizer, batch_size, 25, device, seed=eval_seed, discard=discard, manipulate=manipulate)
+    evalset = data_source.sample_batches(tokenizer, batch_size, 25, device, seed=eval_seed, discard=discard, manipulate=manipulate, split="eval")
     
     # methods
     if hparam_non_das:

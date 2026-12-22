@@ -189,6 +189,13 @@ class Dataset:
         self.types = list(self.labels.keys())
         self.variables = data["variables"]
 
+        # some templates have so few distinct sentences of a type that a trainset uses all of them, so
+        # to get a disjoint evalset we need to hold out some values of a variable from training
+        self.held_out = data.get("held_out", {})
+        for var, values in self.held_out.items():
+            assert var not in self.label_vars and '.' not in var, f"Holding out values of {var} is not supported"
+            assert set(values) < set(self.variables[var]), f"Held out values of {var} should be some of its values"
+
         # split template into spans and find variables
         self.vars_per_span, self.span_names = [], []
         self.first_var_pos = None
@@ -227,8 +234,17 @@ class Dataset:
         return len(self.template)
     
 
-    def sample_pair(self) -> Pair:
-        """Sample a minimal pair from the dataset."""
+    def _get_values(self, var: str, split: Union[str, None]) -> list[str]:
+        """Get the values that a (non-label) variable can take in a split."""
+        if split is None or var not in self.held_out:
+            return self.variables[var]
+        return [x for x in self.variables[var] if (x in self.held_out[var]) == (split == "eval")]
+
+
+    def sample_pair(self, split: Union[str, None]=None) -> Pair:
+        """Sample a minimal pair from the dataset (optionally, only from the "train" or "eval" split)."""
+        assert split in [None, "train", "eval"]
+
         # pick types (should differ)
         base_type = random.choice(self.types)
         src_type = base_type
@@ -260,7 +276,7 @@ class Dataset:
                 base[token_i] = base[token_i].replace(var_temp, self.variables[var][stored_choices[head_var]])
                 src[token_i] = src[token_i].replace(var_temp, self.variables[var][stored_choices[head_var]])
             else:
-                choice = random.choice(self.variables[var])
+                choice = random.choice(self._get_values(var, split))
                 base[token_i] = base[token_i].replace(var_temp, choice)
                 src[token_i] = src[token_i].replace(var_temp, choice)
         
@@ -274,16 +290,26 @@ class Dataset:
         return Pair(base, src, base_type, src_type, base_label, src_label)
     
 
+    def _sample_new_pair(self, discard: set[str]=set(), split: Union[str, None]=None) -> Pair:
+        """Sample a minimal pair from the dataset where neither sentence is in the discard set."""
+        for _ in range(10000):
+            pair = self.sample_pair(split)
+            # check src too, since sample_batch also adds the pair with base and src swapped
+            if ''.join(pair.base) not in discard and ''.join(pair.src) not in discard:
+                return pair
+        raise ValueError(
+            "Could not sample a pair that is not in the discard set. If the template has too few distinct "
+            "sentences for both a trainset of this size and an evalset, specify held_out values for it.")
+
+
     @torch.no_grad()
-    def _sample_doable_pair(self, model: AutoModel, tokenizer: AutoTokenizer, device: str="cpu", discard: set[str]=set()) -> Pair:
+    def _sample_doable_pair(self, model: AutoModel, tokenizer: AutoTokenizer, device: str="cpu", discard: set[str]=set(), split: Union[str, None]=None) -> Pair:
         """Sample a minimal pair from the dataset that is correctly labelled by a model."""
 
         # keep resampling until we get a pair that is correctly labelled
         correct, ct = False, 0
         while not correct:
-            pair = self.sample_pair(discard)
-            if ''.join(pair.base) in discard:
-                continue
+            pair = self._sample_new_pair(discard, split)
             base = tokenizer(''.join(pair.base), return_tensors="pt").to(device)
             src = tokenizer(''.join(pair.src), return_tensors="pt").to(device)
             base_logits = model(**base).logits[0, -1]
@@ -304,26 +330,15 @@ class Dataset:
     def sample_batch(
             self, tokenizer: AutoTokenizer, batch_size: int, device: str="cpu",
             model: Union[AutoModel, None]=None, discard: set[str]=set(),
-            manipulate: Union[str, None]=None) -> Batch:
+            manipulate: Union[str, None]=None, split: Union[str, None]=None) -> Batch:
         """Sample a batch of minimal pairs from the dataset."""
-        pairs = []
 
         # get the pairs
         if model is None:
-            while len(pairs) < batch_size // 2:
-                pair = self.sample_pair()
-                ct = 0
-                while ''.join(pair.base) in discard:
-                    pair = self.sample_pair()
-                    ct += 1
-                    if ct == 20:
-                        print("WARNING: could not find a pair not in the discard set after 20 iterations")
-                        print("Using a random pair instead")
-                        break
-                pairs.append(pair)
+            pairs = [self._sample_new_pair(discard, split) for _ in range(batch_size // 2)]
         else:
             pairs = [
-                self._sample_doable_pair(model, tokenizer, device, discard)
+                self._sample_doable_pair(model, tokenizer, device, discard, split)
                 for _ in range(batch_size // 2)
             ]
 
@@ -352,10 +367,11 @@ class Dataset:
     def sample_batches(
             self, tokenizer: AutoTokenizer, batch_size: int, num_batches: int,
             device: str="cpu", seed: int=42, model: Union[AutoModel, None]=None,
-            discard: set[str]=set(), manipulate: Union[str, None]=None) -> list[Batch]:
+            discard: set[str]=set(), manipulate: Union[str, None]=None,
+            split: Union[str, None]=None) -> list[Batch]:
         """Sample a list of batches of minimal pairs from the dataset."""
         random.seed(seed)
-        return [self.sample_batch(tokenizer, batch_size, device, model, discard, manipulate) for _ in range(num_batches)]
+        return [self.sample_batch(tokenizer, batch_size, device, model, discard, manipulate, split) for _ in range(num_batches)]
 
 
 def load_from_syntaxgym():
@@ -398,15 +414,15 @@ def convert_to_huggingface_format():
         data = Dataset.load_from(dataset)
         
         # sample trainset
-        trainset = data.sample_batches(tokenizer, 4, 100, "cpu", seed=42, manipulate=None)
+        trainset = data.sample_batches(tokenizer, 4, 100, "cpu", seed=42, manipulate=None, split="train")
         discard = set()
         for batch in trainset:
             for pair in batch.pairs:
                 discard.add(''.join(pair.base))
         
         # dev + test exclude trainset
-        devset = data.sample_batches(tokenizer, 4, 25, "cpu", seed=420, manipulate=None, discard=discard)
-        testset = data.sample_batches(tokenizer, 4, 25, "cpu", seed=1, manipulate=None, discard=discard)
+        devset = data.sample_batches(tokenizer, 4, 25, "cpu", seed=420, manipulate=None, discard=discard, split="eval")
+        testset = data.sample_batches(tokenizer, 4, 25, "cpu", seed=1, manipulate=None, discard=discard, split="eval")
 
         # get pairs from each batch
         groups = {"train": trainset, "dev": devset, "test": testset}
